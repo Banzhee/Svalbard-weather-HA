@@ -12,7 +12,7 @@ from typing import Any
 
 import aiohttp
 
-from .const import BASE_URL, USER_AGENT, Station
+from .const import BASE_URL, HISTORY_PARALLEL, HISTORY_TIMEOUT_S, LATEST_TIMEOUT_S, USER_AGENT, Station
 
 BEAUFORT_MIN = (0.3, 1.6, 3.4, 5.5, 8.0, 10.8, 13.9, 17.2, 20.8, 24.5, 28.5, 32.7)
 BEAUFORT_NAMES = (
@@ -104,28 +104,36 @@ def _to_utc(station: Station, stamp: str) -> datetime:
 class UnisClient:
     """Reads station tables through the LoggerNet ``DataQuery`` command."""
 
-    def __init__(self, session: aiohttp.ClientSession, base_url: str = BASE_URL, max_parallel: int = 4) -> None:
+    def __init__(self, session: aiohttp.ClientSession, base_url: str = BASE_URL,
+                 history_parallel: int = HISTORY_PARALLEL) -> None:
         self._session = session
         self._base_url = base_url
-        self._limit = asyncio.Semaphore(max_parallel)  # be gentle with the UNIS server
+        # Latest readings are light and run for all stations at once, so a hung server costs one
+        # timeout per refresh; 24 h history queries are heavier and limited.
+        self._history_limit = asyncio.Semaphore(history_parallel)
 
     async def _query(self, uri: str, mode: str, p1: int, timeout: float) -> tuple[list[str], list[dict]]:
+        if mode == "backfill":
+            async with self._history_limit:
+                return await self._request(uri, mode, p1, timeout)
+        return await self._request(uri, mode, p1, timeout)
+
+    async def _request(self, uri: str, mode: str, p1: int, timeout: float) -> tuple[list[str], list[dict]]:
         params = {"command": "DataQuery", "uri": uri, "format": "json", "mode": mode, "p1": str(p1)}
-        async with self._limit:
-            try:
-                async with self._session.get(
-                    self._base_url,
-                    params=params,
-                    headers={"User-Agent": USER_AGENT},
-                    timeout=aiohttp.ClientTimeout(total=timeout),
-                ) as resp:
-                    if resp.status != 200:
-                        raise UnisConnectionError(f"{uri}: HTTP {resp.status}")
-                    body = await resp.json(content_type=None)
-            except (aiohttp.ClientError, asyncio.TimeoutError) as err:
-                raise UnisConnectionError(f"{uri}: {err or type(err).__name__}") from err
-            except ValueError as err:  # LoggerNet answers errors as plain text
-                raise UnisError(f"{uri}: response was not JSON") from err
+        try:
+            async with self._session.get(
+                self._base_url,
+                params=params,
+                headers={"User-Agent": USER_AGENT},
+                timeout=aiohttp.ClientTimeout(total=timeout),
+            ) as resp:
+                if resp.status != 200:
+                    raise UnisConnectionError(f"{uri}: HTTP {resp.status}")
+                body = await resp.json(content_type=None)
+        except (aiohttp.ClientError, asyncio.TimeoutError) as err:
+            raise UnisConnectionError(f"{uri}: {err or type(err).__name__}") from err
+        except ValueError as err:  # LoggerNet answers errors as plain text
+            raise UnisError(f"{uri}: response was not JSON") from err
         try:
             names = [f["name"] for f in body["head"]["fields"]]
             rows = body.get("data") or []
@@ -135,7 +143,7 @@ class UnisClient:
 
     async def latest(self, station: Station) -> Reading:
         """Most recent record of a station."""
-        names, rows = await self._query(station.uri, "most-recent", 1, timeout=30)
+        names, rows = await self._query(station.uri, "most-recent", 1, timeout=LATEST_TIMEOUT_S)
         if not rows:
             raise UnisError(f"{station.uri}: no records")
         row = rows[-1]
@@ -149,7 +157,7 @@ class UnisClient:
     async def extremes(self, station: Station, hours: int = 24, now: datetime | None = None) -> Extremes:
         """Highs and lows over the last ``hours``, using the logger's own Max/Min fields where present."""
         now = now or datetime.now(timezone.utc)
-        names, rows = await self._query(station.uri, "backfill", hours * 3600, timeout=60)
+        names, rows = await self._query(station.uri, "backfill", hours * 3600, timeout=HISTORY_TIMEOUT_S)
         index = {name: i for i, name in enumerate(names)}
         start = now - timedelta(hours=hours)
         found: dict[str, float] = {}

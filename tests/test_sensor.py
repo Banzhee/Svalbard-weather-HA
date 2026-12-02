@@ -1,6 +1,7 @@
 """Setting up the integration and the sensors it creates."""
 from __future__ import annotations
 
+import asyncio
 from datetime import timedelta
 
 from homeassistant.config_entries import ConfigEntryState
@@ -11,7 +12,7 @@ from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.isfjorden_weather.api import wind_chill
-from custom_components.isfjorden_weather.const import CONF_STATIONS, DOMAIN
+from custom_components.isfjorden_weather.const import BASE_URL, CONF_STATIONS, DOMAIN, STATIONS_BY_ID
 
 from .conftest import mock_station, mock_station_error
 
@@ -111,6 +112,23 @@ async def test_one_station_failing(hass: HomeAssistant, aioclient_mock) -> None:
     assert entry.state is ConfigEntryState.LOADED
     assert state(hass, "sensor.daumannsodden_wind_speed") == "17.4"
     assert state(hass, "sensor.gasoyane_wind_speed") == STATE_UNAVAILABLE
+
+
+async def test_timed_out_station_gets_no_history_request(hass: HomeAssistant, aioclient_mock) -> None:
+    """A hung server costs one wait: no 24 h history is asked for a station that just timed out."""
+    now = dt_util.utcnow().replace(second=0, microsecond=0)
+    mock_station(aioclient_mock, "daumannsodden", now, DAUMANN)
+    aioclient_mock.get(BASE_URL, params={"uri": STATIONS_BY_ID["gasoyane"].uri}, exc=asyncio.TimeoutError())
+    entry = _entry("daumannsodden", "gasoyane")
+    await _setup(hass, entry)
+
+    assert entry.state is ConfigEntryState.LOADED
+    assert state(hass, "sensor.daumannsodden_wind_speed") == "17.4"
+    assert state(hass, "sensor.daumannsodden_temperature_high_24_h") == "2.47"
+    assert state(hass, "sensor.gasoyane_wind_speed") == STATE_UNAVAILABLE
+    assert state(hass, "sensor.gasoyane_temperature_high_24_h") == STATE_UNAVAILABLE
+    gaseoy_calls = [str(call[1]) for call in aioclient_mock.mock_calls if "Gaseoy" in str(call[1])]
+    assert len(gaseoy_calls) == 1 and "most-recent" in gaseoy_calls[0]
 
 
 async def test_all_stations_failing_retries_setup(hass: HomeAssistant, aioclient_mock) -> None:

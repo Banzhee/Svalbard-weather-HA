@@ -40,7 +40,7 @@ class IsfjordenCoordinator(DataUpdateCoordinator[dict[str, StationData]]):
         self.client = client
         self.stations = stations
         self._extremes: dict[str, Extremes] = {}
-        self._extremes_at: datetime | None = None
+        self._extremes_at: dict[str, datetime] = {}
 
     async def _latest(self, station: Station) -> tuple[str, Reading | None, str | None]:
         try:
@@ -62,11 +62,16 @@ class IsfjordenCoordinator(DataUpdateCoordinator[dict[str, StationData]]):
         if all(reading is None for _, reading, _ in latest):
             raise UpdateFailed(f"No station answered: {latest[0][2] if latest else 'no stations selected'}")
 
-        if self._extremes_at is None or now - self._extremes_at >= EXTREMES_INTERVAL:
-            for station_id, extremes in await asyncio.gather(*(self._extremes_for(s, now) for s in self.stations)):
-                if extremes is not None:
-                    self._extremes[station_id] = extremes  # keep the last good set on failure
-            self._extremes_at = now
+        # 24 h history only for stations that just answered, and only when theirs is due, so a
+        # silent station never costs a second wait. A failed fetch keeps the last good set and is
+        # retried on the next refresh.
+        answered = {station_id for station_id, reading, _ in latest if reading is not None}
+        due = [s for s in self.stations if s.id in answered
+               and (s.id not in self._extremes_at or now - self._extremes_at[s.id] >= EXTREMES_INTERVAL)]
+        for station_id, extremes in await asyncio.gather(*(self._extremes_for(s, now) for s in due)):
+            if extremes is not None:
+                self._extremes[station_id] = extremes
+                self._extremes_at[station_id] = now
 
         return {
             station_id: StationData(reading=reading, extremes=self._extremes.get(station_id), error=error)

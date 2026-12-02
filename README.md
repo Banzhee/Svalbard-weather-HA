@@ -37,9 +37,11 @@ One device per station, with these sensors (only those the station measures):
 | Temperature / Wind speed / Wind gust high 24 h and low 24 h | from the raw readings |
 | Last reading | diagnostic timestamp of the station's newest record |
 
-Latest readings are fetched every 5 minutes, 24-hour highs and lows every 30 minutes, with at
-most four requests to UNIS at a time. When a station stops reporting (no new record for an
-hour, or three hours for the hourly stations), its current-condition sensors become
+Latest readings are fetched every 5 minutes for all stations at once (each request gives up
+after 10 seconds), and 24-hour highs and lows every 30 minutes, at most four at a time and only
+for stations that just answered. So if the UNIS server hangs, a refresh costs about 10 seconds
+and the stations simply show as unavailable. When a station stops reporting (no new record for
+an hour, or three hours for the hourly stations), its current-condition sensors become
 unavailable instead of showing old values; *Last reading* stays visible.
 
 Example dashboard card:

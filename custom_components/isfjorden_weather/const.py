@@ -16,6 +16,12 @@ USER_AGENT = "HomeAssistant-isfjorden_weather/0.1"
 CONF_STATIONS = "stations"
 
 UPDATE_INTERVAL = timedelta(minutes=5)
+
+# A healthy UNIS server answers in well under a second; when its web service hangs it accepts the
+# connection and never replies, so keep the waits short.
+LATEST_TIMEOUT_S = 10
+HISTORY_TIMEOUT_S = 25
+HISTORY_PARALLEL = 4  # 24 h history queries are heavier; keep them gentle on the server
 EXTREMES_INTERVAL = timedelta(minutes=30)
 EXTREMES_HOURS = 24
 
